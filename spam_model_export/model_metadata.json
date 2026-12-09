@@ -1,0 +1,50 @@
+{
+    "model_name": "Linear SVM",
+    "model_version": "1.0.0",
+    "hyperparameters": {
+        "C": 1
+    },
+    "dataset": "Enron-Spam",
+    "original_samples": 33716,
+    "cleaned_samples": 29010,
+    "training_samples": 24658,
+    "testing_samples": 4352,
+    "tfidf_features": 20000,
+    "statistical_features": 9,
+    "total_features": 20009,
+    "test_metrics": {
+        "accuracy": 0.9924172794117647,
+        "precision": 0.9895025102692835,
+        "recall": 0.9954086317722681,
+        "f1_score": 0.9924467841611353,
+        "roc_auc": 0.9996247073900331
+    },
+    "confusion_matrix": [
+        [
+            2151,
+            23
+        ],
+        [
+            10,
+            2168
+        ]
+    ],
+    "inference_metrics": {
+        "average_latency_ms": 13.285667049985932,
+        "p95_latency_ms": 16.03018240034544
+    },
+    "manual_verification_accuracy": 0.6,
+    "class_mapping": {
+        "0": "Ham",
+        "1": "Spam"
+    },
+    "python_version": "3.13.18",
+    "sklearn_version": "1.6.1",
+    "limitations": [
+        "Limited generalization to modern short emails",
+        "High false positives on manual verification",
+        "Independent dataset evaluation pending",
+        "Near-duplicate leakage verification pending",
+        "Decision score is not calibrated probability"
+    ]
+}

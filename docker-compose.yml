@@ -1,0 +1,52 @@
+name: email-spam-detection
+services:
+  backend:
+    image: email-spam-backend:local
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    ports:
+      - "127.0.0.1:${SPAM_BACKEND_PORT:-8000}:8000"
+    environment:
+      SPAM_DB_PATH: /app/data/predictions.sqlite3
+      SPAM_MAX_CHARS: "${SPAM_MAX_CHARS:-50000}"
+      SPAM_MAX_BATCH: "${SPAM_MAX_BATCH:-100}"
+      SPAM_MAX_UPLOAD: "${SPAM_MAX_UPLOAD:-1048576}"
+    volumes:
+      - predictions:/app/data
+    networks: [application]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=128m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 2.0
+    mem_limit: 1g
+  frontend:
+    image: email-spam-frontend:local
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    ports:
+      - "127.0.0.1:${SPAM_FRONTEND_PORT:-8502}:8502"
+    environment:
+      SPAM_API_URL: http://backend:8000
+      STREAMLIT_BROWSER_SERVER_ADDRESS: 127.0.0.1
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks: [application]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=128m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 2.0
+    mem_limit: 1g
+networks:
+  application:
+    driver: bridge
+volumes:
+  predictions:

@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1
+FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS app
+
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY requirements-backend.txt requirements-docker-constraints.txt ./
+COPY spam_model_export/requirements.txt spam_model_export/requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install --upgrade pip==26.3 \
+    && python -m pip install -c requirements-docker-constraints.txt -r requirements-backend.txt \
+    && python -m pip check
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install --upgrade setuptools==83.0.0 && python -m pip check
+RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --no-create-home app \
+    && install -d -m 0750 -o app -g app /app/data
+COPY backend/ backend/
+COPY spam_model_export/ spam_model_export/
+ENV SPAM_DB_PATH=/app/data/predictions.sqlite3
+USER 10001:10001
+EXPOSE 8000
+HEALTHCHECK --interval=5s --timeout=3s --start-period=20s --retries=5 \
+    CMD ["python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+CMD ["python", "-m", "uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+
+FROM app AS test
+USER root
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install -c requirements-docker-constraints.txt pytest==9.2.0 httpx==0.29.0 \
+    && python -m pip check
+COPY tests/ tests/
+USER 10001:10001
+CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+
+FROM app AS runtime
+USER root
+# Runtime inference needs neither pip nor its bundled third-party installers.
+RUN python -m pip uninstall -y pip && rm -f /usr/local/lib/python3.12/ensurepip/_bundled/pip-*.whl
+USER 10001:10001

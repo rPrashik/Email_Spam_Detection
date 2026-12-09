@@ -1,0 +1,15 @@
+[theme]
+base = "light"
+primaryColor = "#176D62"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F0F5F4"
+textColor = "#182C33"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+address = "127.0.0.1"
+port = 8502
+headless = true
+maxUploadSize = 5
