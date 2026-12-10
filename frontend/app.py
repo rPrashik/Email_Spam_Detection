@@ -1,6 +1,7 @@
 import csv
 import io
 import os
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -11,10 +12,7 @@ import streamlit as st
 from dotenv import load_dotenv
 from streamlit.errors import StreamlitSecretNotFoundError
 
-load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 COLORS = {"Spam": "#AE4336", "Ham": "#176D62"}
-
-st.set_page_config(page_title="Email Spam Detection System", layout="wide")
 
 
 def configuration(name, default=""):
@@ -27,22 +25,17 @@ def configuration(name, default=""):
         return default
 
 
-API = str(configuration("SPAM_API_URL", "http://127.0.0.1:8000")).rstrip("/")
-API_SECRET = str(configuration("SPAM_API_SECRET"))
-DEMO = str(configuration("SPAM_DEMO_MODE", "false")).lower() == "true"
-
-
-def api(method, route, **kwargs):
-    if DEMO and method == "POST" and not API_SECRET:
+def api(method, route, *, base_url, secret, demo, **kwargs):
+    if demo and method == "POST" and not secret:
         st.error("The demo is missing its server-side API configuration.")
         return None
-    if API_SECRET and not (API.startswith("https://") or urlsplit(API).hostname in {"127.0.0.1", "localhost"}):
+    if secret and not (base_url.startswith("https://") or urlsplit(base_url).hostname in {"127.0.0.1", "localhost"}):
         st.error("The configured backend needs HTTPS.")
         return None
-    headers = {"Authorization": f"Bearer {API_SECRET}"} if method == "POST" and API_SECRET else {}
+    headers = {"Authorization": f"Bearer {secret}"} if method == "POST" and secret else {}
     try:
-        response = requests.request(method, API + route, headers=headers,
-                                    timeout=(5, 75 if DEMO else 30), allow_redirects=False, **kwargs)
+        response = requests.request(method, base_url + route, headers=headers,
+                                    timeout=(5, 75 if demo else 30), allow_redirects=False, **kwargs)
         if not response.ok:
             st.error(response.json().get("detail", "The API could not complete the request."))
             return None
@@ -65,7 +58,7 @@ def result(prediction):
                "The decision score is a model margin and is not a calibrated probability.")
 
 
-def manual():
+def manual(api, *, character_limit=None):
     st.header("Email Analysis")
     examples = {
         "Legitimate example": ("Project update", "Hi Maya, I revised the project notes. Can we review them tomorrow?"),
@@ -80,8 +73,8 @@ def manual():
     for column, label in zip(st.columns(3), examples):
         column.button(label, on_click=fill, args=(label,))
     with st.form("manual"):
-        subject = st.text_input("Subject", key="subject")
-        body = st.text_area("Email body", key="body", height=180)
+        subject = st.text_input("Subject", key="subject", max_chars=character_limit)
+        body = st.text_area("Email body", key="body", height=180, max_chars=character_limit)
         submitted = st.form_submit_button("Analyze Email", type="primary")
     if submitted:
         st.session_state.pop("manual_result", None)
@@ -117,10 +110,10 @@ def read_csv(upload, limits):
     return rows
 
 
-def batch():
+def batch(api, *, upload_size_mb=None):
     st.header("Batch Email Analysis")
     st.caption("Upload a UTF-8 CSV with subject and body columns or a single text column.")
-    upload = st.file_uploader("CSV file", type=["csv"],
+    upload = st.file_uploader("CSV file", type=["csv"], max_upload_size=upload_size_mb,
                               on_change=lambda: st.session_state.pop("batch_result", None))
     if upload is None:
         return
@@ -146,27 +139,35 @@ def batch():
         st.download_button("Download predictions", frame.to_csv(index=False), "predictions.csv", "text/csv")
 
 
-def eml():
+def eml(api, *, upload_size_mb=None, transient_preview=False):
     st.header("EML File Analysis")
-    upload = st.file_uploader("Email file", type=["eml"],
+    upload = st.file_uploader("Email file", type=["eml"], max_upload_size=upload_size_mb,
                               on_change=lambda: st.session_state.pop("eml_result", None))
+    preview = None
     if upload and st.button("Analyze EML", type="primary"):
-        st.session_state.eml_result = api(
+        preview = api(
             "POST", "/predict/eml", files={"file": ("message.eml", upload.getvalue(), "message/rfc822")}
+        )
+        st.session_state.eml_result = (
+            {"prediction": preview["prediction"]} if preview and transient_preview else preview
         )
     data = st.session_state.get("eml_result")
     if data:
         result(data["prediction"])
-        with st.expander("Extracted message"):
-            st.text(data["subject"])
-            st.text(data["body"])
+        preview = preview if transient_preview else data
+        if preview:
+            with st.expander("Extracted message"):
+                st.text(preview["subject"])
+                st.text(preview["body"])
 
 
-def analytics():
+def analytics(api, *, session_history=False, disabled=False):
     st.header("Analytics Dashboard")
-    if DEMO:
+    if disabled:
         st.info("Shared prediction history and analytics are disabled in this public demo.")
         return
+    if session_history:
+        st.caption("This session only. The dashboard shows up to your latest 200 predictions.")
     data = api("GET", "/analytics")
     if data is None:
         return
@@ -194,7 +195,7 @@ def analytics():
             st.info("No predictions saved yet.")
 
 
-def performance():
+def performance(api):
     st.header("Model Performance")
     info = api("GET", "/model-info")
     if info is None:
@@ -223,10 +224,24 @@ def performance():
     ), width="stretch")
 
 
-PAGES = {"Email Analysis": manual, "Batch Email Analysis": batch, "EML File Analysis": eml,
-         "Analytics Dashboard": analytics, "Model Performance": performance}
-st.title("Email Spam Detection System")
-if DEMO:
-    st.warning("Public demo — use synthetic emails only. Do not paste or upload real or confidential messages.")
-page = st.sidebar.radio("Navigation", PAGES)
-PAGES[page]()
+def run_app(request, *, demo=False, session_history=False, character_limit=None):
+    st.set_page_config(page_title="Email Spam Detection System", layout="wide")
+    upload_limit = 1 if session_history else None
+    pages = {
+        "Email Analysis": partial(manual, character_limit=character_limit),
+        "Batch Email Analysis": partial(batch, upload_size_mb=upload_limit),
+        "EML File Analysis": partial(eml, upload_size_mb=upload_limit, transient_preview=session_history),
+        "Analytics Dashboard": partial(analytics, session_history=session_history, disabled=demo and not session_history),
+        "Model Performance": performance,
+    }
+    st.title("Email Spam Detection System")
+    if demo:
+        st.warning("Public demo — use synthetic emails only. Do not paste or upload real or confidential messages.")
+    pages[st.sidebar.radio("Navigation", pages)](request)
+
+
+if __name__ == "__main__":
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+    demo = str(configuration("SPAM_DEMO_MODE", "false")).lower() == "true"
+    run_app(partial(api, base_url=str(configuration("SPAM_API_URL", "http://127.0.0.1:8000")).rstrip("/"),
+                    secret=str(configuration("SPAM_API_SECRET")), demo=demo), demo=demo)

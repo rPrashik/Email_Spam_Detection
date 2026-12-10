@@ -1,2 +1,4 @@
 -c ../requirements-docker-constraints.txt
 -r ../requirements-frontend.txt
+-r ../spam_model_export/requirements.txt
+pydantic==2.14.4

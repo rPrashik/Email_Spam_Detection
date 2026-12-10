@@ -2,6 +2,8 @@
 
 A local portfolio prototype that classifies email as Ham or Spam. A Streamlit interface sends manual email, CSV batches, and EML uploads to a FastAPI service. The service uses the frozen Linear SVM model from the companion notebook and saves prediction metadata in SQLite.
 
+For the free online demo, use the [standalone Streamlit entry point](#streamlit-community-cloud-demo). It runs the same model inside Streamlit.
+
 The problem is binary text classification. Given an email's subject and body, the system predicts whether it resembles labeled spam or legitimate mail. The five pages cover single-message review, CSV batch scoring and downloads, EML analysis, prediction analytics, and model performance.
 
 ## Model development
@@ -243,78 +245,50 @@ Docker Engine reported 173.03 MB for the backend image and 348.09 MB for the fro
 
 A separate 12-second resource sample used four concurrent prediction clients while Chrome switched between analytics and model performance. The run completed 1,303 writes. In three Docker Stats samples, the backend reached 133.0 MiB and 101.44% CPU, and the frontend reached 131.5 MiB and 71.84% CPU. Docker reports 100% CPU as approximately one logical core. SQLite passed its integrity check with 3,977 accumulated synthetic records. Measurements are host- and workload-specific.
 
-## Free cloud demo
+## Streamlit Community Cloud demo
 
-The cloud deployment uses Render's **native Python** Web Service and Streamlit Community Cloud. Use the `cloud-demo` branch for both services. The Docker configuration above is for local use. Render's `RENDER` environment marker also forces demo mode, even if the demo setting is omitted.
+The `cloud-demo` branch runs the fitted predictor inside Streamlit. It uses the same preprocessing, safe EML parser, and model artifact as the local FastAPI application. Streamlit loads the model once per process using `st.cache_resource`. The standalone demo requires no external API, credentials, SQLite database, or paid service. The [`main` branch](https://github.com/rPrashik/Email_Spam_Detection/tree/main) retains the full local FastAPI, SQLite, and Docker stack.
 
-### Review before sharing
+The five pages include single-email, CSV and EML analysis, session analytics, and model performance. The analytics page shows metadata for up to 200 predictions from the current browser session. A new session starts empty. Raw messages are processed in memory for the active request and widget display and are excluded from prediction history and application logs. The demo advises visitors to use synthetic messages only.
 
-Both pinned cloud Python dependency sets installed from Linux Python 3.12 wheels, passed `pip check`, and returned no known advisories in a PyPI-based `pip-audit` scan on 10 December 2026. Linux tests also loaded the frozen scikit-learn 1.6.1 model. This is a Python dependency result. The previous Trivy findings cover the local Docker images. Render uses a provider-managed Debian 12 runtime, and the actual hosted OS packages and Streamlit runtime have not been independently scanned. Review the managed runtime and run the hosted smoke checks below before sharing a public link.
+Each message is limited to 10,000 characters, batch submissions to 20 messages, and CSV or EML files to 256 KiB. The upload widgets impose a 1 MiB transport ceiling. Inference admits one request at a time and applies rolling quotas of 10 submissions per session and 30 per process per minute. These are demo resource controls. Under traffic from multiple users, one visitor may have to retry.
 
-Demo mode disables SQLite initialization, writes, shared analytics, and prediction history. Email content is processed for the active request and interface session. Use only synthetic messages. The API requires a server-side bearer secret for all prediction routes and enforces a shared rolling quota of 30 prediction requests per minute per process, 20 emails per batch, 10,000 characters per email, and a 256 KiB EML limit. The rate limit applies to the whole demo, including traffic from Streamlit visitors. Local Swagger assets and schema endpoints are disabled in demo mode.
+### Deploy
 
-### 1. Prepare the shared secret
+Open your [Streamlit Community Cloud workspace](https://share.streamlit.io/) and choose **Create app** from GitHub with these values:
 
-Generate a new value locally and store it in the two hosting dashboards. Keep it out of Git and browser-side code.
-
-```powershell
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-```
-
-### 2. Render backend
-
-Use **New → Blueprint** and select `rPrashik/Email_Spam_Detection`, branch `cloud-demo`, and `render.yaml`. Supply `SPAM_API_SECRET` when prompted. For a manual setup, use **New → Web Service** with the same repository and the following values. If you previously created a Docker service, leave it suspended while testing the native configuration, or switch its source and runtime in **Settings → Build → Source → Edit**. Saving a runtime change can start a deployment. [Render runtime settings](https://render.com/docs/native-runtimes)
-
-| Dashboard field | Value |
+| Setting | Value |
 | --- | --- |
-| Runtime | Python 3 |
+| Repository | `rPrashik/Email_Spam_Detection` |
 | Branch | `cloud-demo` |
-| Plan | Free |
-| Root directory | Blank |
-| Build command | `python -m pip install -c requirements-docker-constraints.txt -r requirements-backend.txt && python -m pip check` |
-| Start command | `python -m uvicorn backend.main:app --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --limit-concurrency 16` |
-| Health check path | `/health` |
-| Auto-deploy | Off |
+| Main file path | `frontend/standalone.py` |
+| Python version in Advanced settings | **3.12** |
+| Secrets | Leave empty |
+| App URL | Choose an available subdomain or let Streamlit assign one |
 
-| Render environment variable | Value |
-| --- | --- |
-| `PYTHON_VERSION` | `3.12.16` |
-| `SPAM_DEMO_MODE` | `true` |
-| `SPAM_API_SECRET` | Generated secret |
-| `SPAM_MAX_CHARS` | `10000` |
-| `SPAM_MAX_BATCH` | `20` |
-| `SPAM_MAX_UPLOAD` | `262144` |
-| `SPAM_RATE_LIMIT_PER_MINUTE` | `30` |
+If an existing app points to `frontend/app.py`, create the app from the standalone entry point above. The deployment uses `frontend/requirements.txt` next to the entry point to install the pinned Streamlit and trained-model dependencies. The generated `streamlit.app` URL appears after deployment. Verify a synthetic single prediction, CSV result download, EML prediction, and the analytics page in two separate browser sessions. [Streamlit deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
 
-Render provides `PORT`. The demo needs no paid plan, database, or persistent disk. Copy the base HTTPS URL displayed by Render once the service is live. Confirm `GET /health` returns `{"status":"ready"}`, `GET /model-info` reports `"demo_mode":true`, an unauthenticated `POST /predict` returns 401, and `GET /history` and `GET /analytics` return 404.
+### Run the standalone app locally
 
-### 3. Streamlit frontend
-
-Create or update an app in Streamlit Community Cloud. Choose repository `rPrashik/Email_Spam_Detection`, branch `cloud-demo`, entrypoint `frontend/app.py`, and Python **3.12**. In **Advanced settings → Secrets** or **App settings → Secrets**, enter:
-
-```toml
-SPAM_API_URL = "https://REPLACE-WITH-YOUR-RENDER-HOST.onrender.com"
-SPAM_API_SECRET = "REPLACE-WITH-THE-SAME-GENERATED-SECRET"
-SPAM_DEMO_MODE = "true"
-```
-
-The backend URL is the base URL, with no `/health` suffix. Streamlit uses `frontend/requirements.txt` to resolve frontend dependencies. The secret stays in Streamlit's server process and goes to Render over HTTPS. The dashboard launches the equivalent of `streamlit run frontend/app.py`. Check all five pages with synthetic data, including one CSV download, one EML result, the disabled analytics notice, and the limits on the model performance page. Free Render instances can spin down while idle. The first request after idle time can take longer. [Streamlit deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy) · [Render free tier](https://render.com/docs/free)
-
-### Run the cloud configuration locally
-
-Set the same demo secret in both terminals via an ignored `.env` file. Set `SPAM_DEMO_MODE=true` and the Render limits above in that file. For the local frontend use `SPAM_API_URL=http://127.0.0.1:8006`.
+Run from the repository root using Python 3.12:
 
 ```powershell
-$env:PORT = '8006'
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 0.0.0.0 --port $env:PORT --workers 1 --no-access-log --limit-concurrency 16
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r frontend/requirements.txt
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m streamlit run frontend/standalone.py --server.address 127.0.0.1 --server.port 8502
 ```
 
+For the complete test suite, install the local project requirements and run:
+
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run frontend/app.py --server.address 127.0.0.1 --server.port 8506
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-## Deployment preparation
+The standalone path keeps the same model limitations shown in the performance page. The earlier Trivy findings apply to the local Docker images. Community Cloud builds its own managed runtime, including OS and browser assets outside the scope of the Python dependency audit.
+
+## Future deployment of the full local stack
 
 For an initial private deployment, run one FastAPI instance and one Streamlit instance on a Linux container host behind an HTTPS reverse proxy. Expose only the authenticated frontend unless clients explicitly require the API. Use a managed identity provider or an authenticated proxy, enforce API and upload rate limits, and keep Docker's service-discovery URL on the private network. Store the backend volume on durable local block storage with tested backups and sufficient room for SQLite WAL growth. Protect credentials in a host secret store or an ignored environment file, and restrict access to prediction metadata.
 
