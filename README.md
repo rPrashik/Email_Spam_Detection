@@ -86,7 +86,7 @@ Start the API and frontend from separate PowerShell terminals.
 ```
 
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run frontend/app.py
+.\.venv\Scripts\python.exe -m streamlit run frontend/app.py --server.address 127.0.0.1 --server.port 8502
 ```
 
 Open [Streamlit](http://127.0.0.1:8502) and [Swagger UI](http://127.0.0.1:8000/docs). Streamlit uses 8502 because 8501 was occupied on the verification machine. To change the API port, pass it to Uvicorn and set `SPAM_API_URL` in `.env`. To change the Streamlit port, pass `--server.port` to Streamlit.
@@ -242,6 +242,77 @@ Measurements are from Docker Desktop on Windows with Linux/amd64 containers. Eac
 Docker Engine reported 173.03 MB for the backend image and 348.09 MB for the frontend, for a combined listed size of 521.12 MB before shared-layer deduplication. Building the patched Trixie images took 106.04 s. The final cached rebuild took 8.26 s. Uvicorn began listening 2.07 s after its container started, versus 2.11 s from process launch to the first successful health response in the previous native test. Streamlit began listening after 1.34 s. The regular five-second probes first reported healthy after 5.42 s and 5.39 s, respectively. Compose took 14.05 s to recreate the stack and report both healthy.
 
 A separate 12-second resource sample used four concurrent prediction clients while Chrome switched between analytics and model performance. The run completed 1,303 writes. In three Docker Stats samples, the backend reached 133.0 MiB and 101.44% CPU, and the frontend reached 131.5 MiB and 71.84% CPU. Docker reports 100% CPU as approximately one logical core. SQLite passed its integrity check with 3,977 accumulated synthetic records. Measurements are host- and workload-specific.
+
+## Free cloud demo
+
+The cloud deployment uses Render's **native Python** Web Service and Streamlit Community Cloud. Use the `cloud-demo` branch for both services. The Docker configuration above is for local use. Render's `RENDER` environment marker also forces demo mode, even if the demo setting is omitted.
+
+### Review before sharing
+
+Both pinned cloud Python dependency sets installed from Linux Python 3.12 wheels, passed `pip check`, and returned no known advisories in a PyPI-based `pip-audit` scan on 10 December 2026. Linux tests also loaded the frozen scikit-learn 1.6.1 model. This is a Python dependency result. The previous Trivy findings cover the local Docker images. Render uses a provider-managed Debian 12 runtime, and the actual hosted OS packages and Streamlit runtime have not been independently scanned. Review the managed runtime and run the hosted smoke checks below before sharing a public link.
+
+Demo mode disables SQLite initialization, writes, shared analytics, and prediction history. Email content is processed for the active request and interface session. Use only synthetic messages. The API requires a server-side bearer secret for all prediction routes and enforces a shared rolling quota of 30 prediction requests per minute per process, 20 emails per batch, 10,000 characters per email, and a 256 KiB EML limit. The rate limit applies to the whole demo, including traffic from Streamlit visitors. Local Swagger assets and schema endpoints are disabled in demo mode.
+
+### 1. Prepare the shared secret
+
+Generate a new value locally and store it in the two hosting dashboards. Keep it out of Git and browser-side code.
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+### 2. Render backend
+
+Use **New → Blueprint** and select `rPrashik/Email_Spam_Detection`, branch `cloud-demo`, and `render.yaml`. Supply `SPAM_API_SECRET` when prompted. For a manual setup, use **New → Web Service** with the same repository and the following values. If you previously created a Docker service, leave it suspended while testing the native configuration, or switch its source and runtime in **Settings → Build → Source → Edit**. Saving a runtime change can start a deployment. [Render runtime settings](https://render.com/docs/native-runtimes)
+
+| Dashboard field | Value |
+| --- | --- |
+| Runtime | Python 3 |
+| Branch | `cloud-demo` |
+| Plan | Free |
+| Root directory | Blank |
+| Build command | `python -m pip install -c requirements-docker-constraints.txt -r requirements-backend.txt && python -m pip check` |
+| Start command | `python -m uvicorn backend.main:app --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --limit-concurrency 16` |
+| Health check path | `/health` |
+| Auto-deploy | Off |
+
+| Render environment variable | Value |
+| --- | --- |
+| `PYTHON_VERSION` | `3.12.16` |
+| `SPAM_DEMO_MODE` | `true` |
+| `SPAM_API_SECRET` | Generated secret |
+| `SPAM_MAX_CHARS` | `10000` |
+| `SPAM_MAX_BATCH` | `20` |
+| `SPAM_MAX_UPLOAD` | `262144` |
+| `SPAM_RATE_LIMIT_PER_MINUTE` | `30` |
+
+Render provides `PORT`. The demo needs no paid plan, database, or persistent disk. Copy the base HTTPS URL displayed by Render once the service is live. Confirm `GET /health` returns `{"status":"ready"}`, `GET /model-info` reports `"demo_mode":true`, an unauthenticated `POST /predict` returns 401, and `GET /history` and `GET /analytics` return 404.
+
+### 3. Streamlit frontend
+
+Create or update an app in Streamlit Community Cloud. Choose repository `rPrashik/Email_Spam_Detection`, branch `cloud-demo`, entrypoint `frontend/app.py`, and Python **3.12**. In **Advanced settings → Secrets** or **App settings → Secrets**, enter:
+
+```toml
+SPAM_API_URL = "https://REPLACE-WITH-YOUR-RENDER-HOST.onrender.com"
+SPAM_API_SECRET = "REPLACE-WITH-THE-SAME-GENERATED-SECRET"
+SPAM_DEMO_MODE = "true"
+```
+
+The backend URL is the base URL, with no `/health` suffix. Streamlit uses `frontend/requirements.txt` to resolve frontend dependencies. The secret stays in Streamlit's server process and goes to Render over HTTPS. The dashboard launches the equivalent of `streamlit run frontend/app.py`. Check all five pages with synthetic data, including one CSV download, one EML result, the disabled analytics notice, and the limits on the model performance page. Free Render instances can spin down while idle. The first request after idle time can take longer. [Streamlit deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy) · [Render free tier](https://render.com/docs/free)
+
+### Run the cloud configuration locally
+
+Set the same demo secret in both terminals via an ignored `.env` file. Set `SPAM_DEMO_MODE=true` and the Render limits above in that file. For the local frontend use `SPAM_API_URL=http://127.0.0.1:8006`.
+
+```powershell
+$env:PORT = '8006'
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 0.0.0.0 --port $env:PORT --workers 1 --no-access-log --limit-concurrency 16
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run frontend/app.py --server.address 127.0.0.1 --server.port 8506
+.\.venv\Scripts\python.exe -m pytest -q
+```
 
 ## Deployment preparation
 

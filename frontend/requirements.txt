@@ -1,0 +1,2 @@
+-c ../requirements-docker-constraints.txt
+-r ../requirements-frontend.txt

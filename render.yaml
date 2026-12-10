@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: email-spam-detection-api
+    runtime: python
+    plan: free
+    branch: cloud-demo
+    buildCommand: python -m pip install -c requirements-docker-constraints.txt -r requirements-backend.txt && python -m pip check
+    startCommand: python -m uvicorn backend.main:app --host 0.0.0.0 --port "$PORT" --workers 1 --no-access-log --limit-concurrency 16
+    healthCheckPath: /health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.16
+      - key: SPAM_DEMO_MODE
+        value: "true"
+      - key: SPAM_API_SECRET
+        sync: false
+      - key: SPAM_MAX_CHARS
+        value: "10000"
+      - key: SPAM_MAX_BATCH
+        value: "20"
+      - key: SPAM_MAX_UPLOAD
+        value: "262144"
+      - key: SPAM_RATE_LIMIT_PER_MINUTE
+        value: "30"

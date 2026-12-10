@@ -2,29 +2,53 @@ import csv
 import io
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pandas as pd
 import plotly.express as px
 import requests
 import streamlit as st
 from dotenv import load_dotenv
+from streamlit.errors import StreamlitSecretNotFoundError
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
-API = os.getenv("SPAM_API_URL", "http://127.0.0.1:8000").rstrip("/")
 COLORS = {"Spam": "#AE4336", "Ham": "#176D62"}
 
 st.set_page_config(page_title="Email Spam Detection System", layout="wide")
 
 
-def api(method, route, **kwargs):
+def configuration(name, default=""):
+    value = os.getenv(name)
+    if value is not None:
+        return value
     try:
-        response = requests.request(method, API + route, timeout=30, **kwargs)
+        return st.secrets.get(name, default)
+    except StreamlitSecretNotFoundError:
+        return default
+
+
+API = str(configuration("SPAM_API_URL", "http://127.0.0.1:8000")).rstrip("/")
+API_SECRET = str(configuration("SPAM_API_SECRET"))
+DEMO = str(configuration("SPAM_DEMO_MODE", "false")).lower() == "true"
+
+
+def api(method, route, **kwargs):
+    if DEMO and method == "POST" and not API_SECRET:
+        st.error("The demo is missing its server-side API configuration.")
+        return None
+    if API_SECRET and not (API.startswith("https://") or urlsplit(API).hostname in {"127.0.0.1", "localhost"}):
+        st.error("The configured backend needs HTTPS.")
+        return None
+    headers = {"Authorization": f"Bearer {API_SECRET}"} if method == "POST" and API_SECRET else {}
+    try:
+        response = requests.request(method, API + route, headers=headers,
+                                    timeout=(5, 75 if DEMO else 30), allow_redirects=False, **kwargs)
         if not response.ok:
             st.error(response.json().get("detail", "The API could not complete the request."))
             return None
         return response.json()
     except (requests.RequestException, ValueError):
-        st.error("The API could not be reached or returned an invalid response. Check the local backend.")
+        st.error("The API could not be reached or returned an invalid response. Please try again shortly.")
         return None
 
 
@@ -140,6 +164,9 @@ def eml():
 
 def analytics():
     st.header("Analytics Dashboard")
+    if DEMO:
+        st.info("Shared prediction history and analytics are disabled in this public demo.")
+        return
     data = api("GET", "/analytics")
     if data is None:
         return
@@ -199,5 +226,7 @@ def performance():
 PAGES = {"Email Analysis": manual, "Batch Email Analysis": batch, "EML File Analysis": eml,
          "Analytics Dashboard": analytics, "Model Performance": performance}
 st.title("Email Spam Detection System")
+if DEMO:
+    st.warning("Public demo — use synthetic emails only. Do not paste or upload real or confidential messages.")
 page = st.sidebar.radio("Navigation", PAGES)
 PAGES[page]()

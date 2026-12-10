@@ -9,7 +9,5 @@ textColor = "#182C33"
 gatherUsageStats = false
 
 [server]
-address = "127.0.0.1"
-port = 8502
 headless = true
 maxUploadSize = 5

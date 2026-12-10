@@ -1,7 +1,12 @@
 import json
 import logging
 import sqlite3
+from collections import deque
 from contextlib import asynccontextmanager
+from hmac import compare_digest
+from math import ceil
+from threading import Lock
+from time import monotonic
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -19,16 +24,43 @@ from .schemas import Analytics, BatchInput, EmailInput, EmlPrediction, History, 
 logger = logging.getLogger("uvicorn.error")
 
 
-class BodyLimit:
-    def __init__(self, app, limits):
+class PredictionRequests:
+    def __init__(self, app, limits, secret, rate_limit):
         self.app = app
         self.limits = limits
+        self.authorization = b"Bearer " + secret.encode("utf-8") if secret else None
+        self.rate_limit = rate_limit
+        self.requests = deque()
+        self.lock = Lock()
+
+    def reserve(self):
+        with self.lock:
+            now = monotonic()
+            while self.requests and now - self.requests[0] >= 60:
+                self.requests.popleft()
+            if len(self.requests) >= self.rate_limit:
+                return max(1, ceil(60 - (now - self.requests[0])))
+            self.requests.append(now)
+            return 0
 
     async def __call__(self, scope, receive, send):
         limit = self.limits.get(scope.get("path")) if scope.get("method") == "POST" else None
         if limit is None:
             await self.app(scope, receive, send)
             return
+        if self.authorization is not None:
+            authorization = [value for name, value in scope["headers"] if name == b"authorization"]
+            if len(authorization) != 1 or not compare_digest(authorization[0], self.authorization):
+                response = JSONResponse({"detail": "Unauthorized."}, status_code=401,
+                                        headers={"WWW-Authenticate": "Bearer"})
+                await response(scope, receive, send)
+                return
+            retry = self.reserve()
+            if retry:
+                response = JSONResponse({"detail": "The demo is busy. Try again in a minute."}, status_code=429,
+                                        headers={"Retry-After": str(retry)})
+                await response(scope, receive, send)
+                return
         body = bytearray()
         more = True
         while more:
@@ -57,13 +89,14 @@ class BodyLimit:
 
 def create_app(settings=None):
     settings = settings or Settings()
-    database = Database(settings.db_path)
+    database = None if settings.demo_mode else Database(settings.db_path)
 
     @asynccontextmanager
     async def lifespan(app):
         app.state.predictor = None
         try:
-            await run_in_threadpool(database.initialize)
+            if database is not None:
+                await run_in_threadpool(database.initialize)
             app.state.predictor = await run_in_threadpool(Predictor)
         except Exception as exc:
             logger.error(json.dumps({"event": "startup_failed", "error_type": type(exc).__name__}))
@@ -71,10 +104,13 @@ def create_app(settings=None):
             logger.info(json.dumps({"event": "model_ready", "version": app.state.predictor.metadata["model_version"]}))
         yield
 
-    app = FastAPI(title="Email Spam Detection System", lifespan=lifespan, docs_url=None, redoc_url=None)
-    app.mount("/swagger-assets", StaticFiles(directory=ROOT / "backend" / "swagger"), name="swagger-assets")
+    app = FastAPI(title="Email Spam Detection System", lifespan=lifespan, docs_url=None, redoc_url=None,
+                  openapi_url=None if settings.demo_mode else "/openapi.json",
+                  redirect_slashes=not settings.demo_mode)
+    if not settings.demo_mode:
+        app.mount("/swagger-assets", StaticFiles(directory=ROOT / "backend" / "swagger"), name="swagger-assets")
     json_row_limit = settings.max_chars * 12 + 256
-    app.add_middleware(BodyLimit, limits={
+    app.add_middleware(PredictionRequests, secret=settings.api_secret, rate_limit=settings.rate_limit, limits={
         "/predict": json_row_limit,
         "/predict/batch": (json_row_limit + 1) * settings.max_batch + 64,
         "/predict/eml": settings.max_upload + 65536,
@@ -101,12 +137,15 @@ def create_app(settings=None):
         if any(len(text) > settings.max_chars for text in texts):
             raise HTTPException(413, f"An email exceeds the {settings.max_chars:,}-character limit.")
         predictions = ready().predict(texts, source)
-        database.insert(predictions)
-        logger.info(json.dumps({"event": "predictions_saved", "source": source, "count": len(predictions)}))
+        if database is not None:
+            database.insert(predictions)
+            logger.info(json.dumps({"event": "predictions_saved", "source": source, "count": len(predictions)}))
         return predictions
 
     @app.get("/docs", include_in_schema=False)
     def swagger_docs():
+        if settings.demo_mode:
+            raise HTTPException(404, "API documentation is available in the local app.")
         return get_swagger_ui_html(
             openapi_url="/openapi.json",
             title=f"{app.title} - API Documentation",
@@ -125,6 +164,7 @@ def create_app(settings=None):
     def model_info():
         return {
             **ready().metadata,
+            "demo_mode": settings.demo_mode,
             "limits": {"max_chars": settings.max_chars, "max_batch": settings.max_batch,
                        "max_upload": settings.max_upload},
         }
@@ -158,11 +198,15 @@ def create_app(settings=None):
 
     @app.get("/history", response_model=History)
     def history(page: int = Query(1, ge=1, le=1_000_000), page_size: int = Query(20, ge=1, le=100)):
+        if database is None:
+            raise HTTPException(404, "Shared prediction history is disabled in demo mode.")
         ready()
         return database.history(page, page_size)
 
     @app.get("/analytics", response_model=Analytics)
     def analytics():
+        if database is None:
+            raise HTTPException(404, "Shared analytics are disabled in demo mode.")
         ready()
         return database.analytics()
 
